@@ -3,7 +3,7 @@ Reg# 23-NTU-CS-FL-1158
 
 Team repository: https://github.com/GhulamMohyuddin28/27-FY-230
 
-Note: The team Dockerfile and .dockerignore were already merged into main before I started, through Khizar's PR #30. Esha's PR #31 added her own report. I did not copy anything without testing. I built the images myself, ran every command on my own laptop, measured the sizes, and pushed my own image to my own ghcr.io account. My branch containerise-1158 had no Dockerfile changes, so my pull request adds my own Lab 09 report.
+Note: The team Dockerfile and .dockerignore were already merged into main before I started, through Khizar's PR #30. PR #31 added another teammate's report. I did not copy anything without testing. I built the images myself, ran every command on my own laptop, measured the sizes, and pushed my own image to my own ghcr.io account. My branch containerise-1158 had no Dockerfile changes, so my pull request adds my own Lab 09 report.
 
 Docker note: my Docker version does not accept container names with one letter. The manual uses a and b, so I used copy-a and copy-b.
 
@@ -126,7 +126,7 @@ IMAGE          CREATED          CREATED BY                                      
 <missing>      9 days ago       CMD ["/bin/sh"]                                 0B
 <missing>      9 days ago       ADD alpine-minirootfs-3.25.0-x86_64.tar.gz /…   9.12MB
 ```
-For comparison, the first image had big layers from the full Debian base (620MB, 218MB and 194MB), the npm ci layer of 28.6MB (with ESLint) and a COPY . . layer of 815kB.
+Note: this history is from my first build of the final image. The pushed image has the same layers. For comparison, the first image had big layers from the full Debian base (620MB, 218MB and 194MB), the npm ci layer of 28.6MB (with ESLint) and a COPY . . layer of 815kB.
 
 ### 1.9 Rebuild after a Markdown edit: npm ci is CACHED
 I changed one word in src/notes.md and ran docker build again:
@@ -172,23 +172,23 @@ It adds my Lab 09 report. The Dockerfile and .dockerignore were merged earlier t
 
 ## 2. Short answers
 
-**Name the four problems with the first Dockerfile, and the line that fixes each.**
-1. Big base image. node:24 is the full Debian image with tools the service never uses. Fix: `FROM node:24-alpine`.
-2. Copying everything. `COPY . .` copies node_modules, .git, out/ and more. Fix: the .dockerignore file, and `COPY tools ./tools` and `COPY src ./src`.
-3. Wrong layer order. The code was copied before npm ci, so any change ran the install again. Fix: `COPY package.json package-lock.json ./` and then `RUN npm ci --omit=dev`, before the code.
-4. Dev tools and root. npm ci installed ESLint, and the app ran as root. Fix: `--omit=dev` and `USER node`.
+**The four problems with my first Dockerfile, and the line that fixes each**
+1. The base image was too big. `node:24` is full Debian, and my service needs none of it. Fixed by `FROM node:24-alpine`.
+2. `COPY . .` took everything, even files the service never uses. Fixed by `.dockerignore` and by copying only `tools` and `src`.
+3. I copied my code before `npm ci`. So after any edit, Docker installed all packages again. Fixed by copying `package.json` and the lock file first.
+4. ESLint was installed inside the image, and the app ran as root. Fixed by `--omit=dev` and `USER node`.
 
-**Why does COPY package.json package-lock.json ./ come before COPY tools?**
-Docker reuses a layer until something above it changes. The npm ci layer depends only on package.json and the lock file. When the package files come first, editing code or Markdown does not change them. So npm ci stays CACHED, and only the later steps run again. My rebuild showed this.
+**Why do the package files come before `COPY tools`?**
+Docker keeps a layer until something above it changes. When I edited `notes.md`, the package files had not changed, so `npm ci` showed CACHED. Only the later steps ran again. If the order were the other way round, every small edit would install everything again.
 
-**Your service runs on Alpine. Under what circumstance would that be the wrong choice?**
-Alpine uses a different C library (musl). My service is plain JavaScript, so this does not matter. It would be the wrong choice if a dependency has native code, or a download made only for Debian (glibc). Then the install can fail or behave differently. In that case a Debian-based slim image is safer.
+**When would Alpine be the wrong choice?**
+Alpine uses musl, not the usual glibc. My service is plain JavaScript, so it ran fine. But if a package needs native code or a prebuilt file made for glibc, the install could fail. Then a Debian slim image would be safer.
 
-**docker stop returned in well under 10 seconds with exit code 0. What made that happen, and what would happen without it?**
-The SIGTERM handler from Lab 08 made it happen. It stops taking new requests, writes "shutting down" and "stopped", and exits with code 0. Without it, Docker would wait 10 seconds and then send SIGKILL. The exit code would be 137, and the requests in progress would be cut off.
+**Why did `docker stop` finish fast with exit code 0?**
+My SIGTERM handler from Lab 08 did it. It logs "shutting down", closes the server and exits with 0. Without it, Docker waits 10 seconds and then sends SIGKILL. The code would be 137, and any request in progress would be cut off.
 
-**Why pull by digest rather than by tag for a deployment?**
-A tag like 1.2.0 is only a name. Someone can move it to another image tomorrow. A digest is the fingerprint of one exact image. So a deployment that names the digest always runs the image I tested today.
+**Why pull by digest and not by tag?**
+A tag is only a label, and someone can move it to a different image later. A digest identifies one exact image. If a deployment uses my digest, it runs the same image I tested.
 
 **Did I use the fallback/ folder?**
 No. I used my own Lab 08 service from main.
