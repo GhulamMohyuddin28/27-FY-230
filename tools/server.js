@@ -1,30 +1,43 @@
 #!/usr/bin/env node
 // tools/server.js — serves the built pages over HTTP, the twelve-factor way:
-//   III  config from the environment       VII  binds the port it is given
-//   VI   keeps nothing between requests    IX   starts fast, stops cleanly
-//   XI   logs are one line per event, on standard output
+//   III  config from the environment       IV   backing service (PostgreSQL)
+//   VI   keeps nothing between requests    VII  binds the port it is given
+//   IX   starts fast, stops cleanly        XI   logs are one line per event, on stdout
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { loadConfig } = require('./config');
+const { visitCounter } = require('./db');
 const { version } = require('../package.json');
- 
+
 function log(fields) {
   console.log(JSON.stringify({ time: new Date().toISOString(), ...fields }));
 }
- 
-function createServer(config) {
+
+function createServer(config, counter) {
   return http.createServer((req, res) => {
     const started = Date.now();
     res.on('finish', () => log({
       method: req.method, path: req.url, status: res.statusCode,
       ms: Date.now() - started,
     }));
- 
+
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ status: 'ok', version, env: config.appEnv }));
+      return;
+    }
+    if (pathname === '/visits') {
+      if (!counter) return sendJson(res, 503, { error: 'no database configured' });
+      // served_by is the container's hostname: which copy answered.
+      counter.hit().then(
+        (visits) => sendJson(res, 200, { visits, served_by: os.hostname() }),
+        (err) => {
+          log({ msg: 'database error', error: err.message });
+          sendJson(res, 500, { error: 'database unavailable' });
+        });
       return;
     }
     if (pathname === '/') {
@@ -47,29 +60,43 @@ function createServer(config) {
     });
   });
 }
- 
+
 function sendHtml(res, body) {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(body);
 }
- 
-function start(config) {
-  const server = createServer(config);
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function formatDbError(err) {
+  // "localhost" means two addresses (::1 and 127.0.0.1), so a refusal
+  // arrives as one AggregateError holding an error for each.
+  return err.errors ? err.errors.map((e) => e.message).join(', ') : err.message;
+}
+
+function start(config, counter) {
+  const server = createServer(config, counter);
   server.listen(config.port, () => log({
     msg: 'listening', port: server.address().port, env: config.appEnv,
     startup_ms: Math.round(process.uptime() * 1000),
   }));
   return server;
 }
- 
+
 // Stop taking new connections, let requests in flight finish, then exit.
-function shutdown(server, signal) {
+function shutdown(server, signal, counter) {
   log({ msg: 'shutting down', signal });
-  server.close(() => log({ msg: 'stopped' }));
+  server.close(() => {
+    log({ msg: 'stopped' });
+    if (counter) counter.end();   // close the database connections too
+  });
 }
- 
-module.exports = { createServer, start, shutdown };
- 
+
+module.exports = { createServer, start, shutdown, formatDbError };
+
 if (require.main === module) {
   let config;
   try {
@@ -78,7 +105,18 @@ if (require.main === module) {
     console.error(err.message);
     process.exit(1);
   }
-  const server = start(config);
-  process.on('SIGTERM', () => shutdown(server, 'SIGTERM'));
-  process.on('SIGINT', () => shutdown(server, 'SIGINT'));
+  let counter = null;
+  if (config.dbUrl) {
+    const { Pool } = require('pg');
+    counter = visitCounter(new Pool({ connectionString: config.dbUrl }));
+  }
+  // Fail fast: no database at start-up means exit 1, not a half-working app.
+  Promise.resolve(counter && counter.init()).then(() => {
+    const server = start(config, counter);
+    process.on('SIGTERM', () => shutdown(server, 'SIGTERM', counter));
+    process.on('SIGINT', () => shutdown(server, 'SIGINT', counter));
+  }, (err) => {
+    console.error(`cannot reach the database: ${formatDbError(err)}`);
+    process.exit(1);
+  });
 }
